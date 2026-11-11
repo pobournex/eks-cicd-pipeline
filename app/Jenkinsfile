@@ -26,6 +26,23 @@ pipeline {
       }
     }
 
+    stage('SonarQube analysis and quality gate') {
+      steps {
+        withCredentials([string(credentialsId: 'sonar-token', variable: 'SONAR_TOKEN')]) {
+          dir('app') {
+            sh '''
+              mvn -B verify org.sonarsource.scanner.maven:sonar-maven-plugin:sonar \
+                -Dsonar.projectKey=hello-app \
+                -Dsonar.projectName=hello-app \
+                -Dsonar.host.url=http://172.31.10.43:9000 \
+                -Dsonar.token=$SONAR_TOKEN \
+                -Dsonar.qualitygate.wait=true
+            '''
+          }
+        }
+      }
+    }
+
     stage('Package') {
       steps {
         archiveArtifacts artifacts: 'app/target/*.jar', fingerprint: true
