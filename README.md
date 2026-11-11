@@ -11,7 +11,7 @@ This is a rebuild of an earlier group project (Jenkins + Terraform + EKS + Maven
 ## Architecture
 
 ```
- Your laptop ──terraform──►  01-state       S3 bucket (remote state + locking)
+ Workstation ──terraform──►  01-state       S3 bucket (remote state + locking)
       │
       ├───────terraform──►  02-nodes       Jenkins server (EC2)
       │                                        │  SSH over the private network
@@ -25,7 +25,7 @@ This is a rebuild of an earlier group project (Jenkins + Terraform + EKS + Maven
       └───────terraform──►  04-sonarqube   SonarQube server (EC2)
 ```
 
-1. The laptop bootstraps the foundation (state bucket, the two servers, the SonarQube server).
+1. The laptop or workstation bootstraps the foundation (state bucket, the two servers, the SonarQube server).
 2. After that, builds and Terraform runs happen only on the build node, triggered by Jenkins.
 3. Every change to the cluster goes through a pipeline, and `apply` and `destroy` need a human to approve.
 4. Every Java build is scanned by SonarQube, and a failed quality gate stops the pipeline before packaging.
