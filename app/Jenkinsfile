@@ -1,0 +1,41 @@
+pipeline {
+  agent { label 'terraform-node' }
+
+  options {
+    timestamps()
+    disableConcurrentBuilds()
+  }
+
+  stages {
+    stage('Checkout') {
+      steps {
+        checkout scm
+      }
+    }
+
+    stage('Build and test') {
+      steps {
+        dir('app') {
+          sh 'mvn -B clean verify'
+        }
+      }
+      post {
+        always {
+          junit 'app/target/surefire-reports/*.xml'
+        }
+      }
+    }
+
+    stage('Package') {
+      steps {
+        archiveArtifacts artifacts: 'app/target/*.jar', fingerprint: true
+      }
+    }
+  }
+
+  post {
+    always {
+      cleanWs()
+    }
+  }
+}
