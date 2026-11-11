@@ -1,0 +1,63 @@
+pipeline {
+  agent { label 'terraform-node' }
+
+  options {
+    timestamps()
+    disableConcurrentBuilds()
+  }
+
+  parameters {
+    choice(name: 'ACTION', choices: ['deploy', 'remove'], description: 'remove deletes the LoadBalancer. Run it before terraform destroy.')
+  }
+
+  environment {
+    AWS_REGION   = 'us-east-2'
+    CLUSTER_NAME = 'eks-cicd-lab'
+  }
+
+  stages {
+    stage('Checkout') {
+      steps { checkout scm }
+    }
+
+    stage('Connect to cluster') {
+      steps {
+        sh 'aws eks update-kubeconfig --region $AWS_REGION --name $CLUSTER_NAME'
+        sh 'kubectl get nodes'
+      }
+    }
+
+    stage('Deploy') {
+      when { expression { params.ACTION == 'deploy' } }
+      steps {
+        sh 'kubectl apply -f k8s/nginx.yaml'
+        sh 'kubectl rollout status deployment/nginx-demo --timeout=180s'
+      }
+    }
+
+    stage('Show URL') {
+      when { expression { params.ACTION == 'deploy' } }
+      steps {
+        sh '''
+          for i in $(seq 1 30); do
+            HOST=$(kubectl get svc nginx-demo -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+            if [ -n "$HOST" ]; then echo "URL: http://$HOST"; exit 0; fi
+            sleep 10
+          done
+          echo "LoadBalancer hostname not ready yet"; exit 1
+        '''
+      }
+    }
+
+    stage('Remove') {
+      when { expression { params.ACTION == 'remove' } }
+      steps {
+        sh 'kubectl delete -f k8s/nginx.yaml --wait=true'
+      }
+    }
+  }
+
+  post {
+    always { cleanWs() }
+  }
+}
