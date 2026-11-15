@@ -1,0 +1,79 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: podinfo
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: podinfo
+  namespace: podinfo
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: podinfo}
+  template:
+    metadata:
+      labels: {app: podinfo}
+    spec:
+      containers:
+        - name: podinfo
+          image: ghcr.io/stefanprodan/podinfo:6.17.0
+          ports:
+            - {name: http, containerPort: 9898}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 128Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: podinfo
+  namespace: podinfo
+  labels: {app: podinfo}
+spec:
+  type: LoadBalancer
+  selector: {app: podinfo}
+  ports:
+    - {name: http, port: 80, targetPort: http}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: podinfo
+  namespace: podinfo
+  labels: {release: monitoring}
+spec:
+  selector:
+    matchLabels: {app: podinfo}
+  endpoints:
+    - {port: http, path: /metrics, interval: 15s}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: podinfo-alerts
+  namespace: podinfo
+  labels: {release: monitoring}
+spec:
+  groups:
+    - name: podinfo
+      rules:
+        - alert: PodinfoDown
+          expr: kube_deployment_status_replicas_available{namespace="podinfo",deployment="podinfo"} < 1
+          for: 1m
+          labels: {severity: critical}
+          annotations:
+            summary: "podinfo has no available replicas"
+        - alert: PodinfoHighErrorRate
+          expr: |
+            sum(rate(http_requests_total{namespace="podinfo",status=~"5.."}[2m]))
+              / sum(rate(http_requests_total{namespace="podinfo"}[2m])) > 0.05
+          for: 2m
+          labels: {severity: warning}
+          annotations:
+            summary: "podinfo is returning more than 5% 5xx responses"

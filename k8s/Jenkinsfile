@@ -7,7 +7,7 @@ pipeline {
   }
 
   parameters {
-    choice(name: 'ACTION', choices: ['deploy', 'remove'], description: 'remove deletes the LoadBalancer. Run it before terraform destroy.')
+    choice(name: 'ACTION', choices: ['deploy', 'remove', 'deploy-monitoring', 'remove-monitoring'], description: 'deploy/remove = nginx demo. deploy-monitoring = kube-prometheus-stack + podinfo. remove and remove-monitoring delete the LoadBalancers and EBS volumes: run them before terraform destroy.')
   }
 
   environment {
@@ -53,6 +53,52 @@ pipeline {
       when { expression { params.ACTION == 'remove' } }
       steps {
         sh 'kubectl delete -f k8s/nginx.yaml --wait=true'
+      }
+    }
+
+    stage('Deploy monitoring') {
+      when { expression { params.ACTION == 'deploy-monitoring' } }
+      steps {
+        sh 'helm repo add prometheus-community https://prometheus-community.github.io/helm-charts'
+        sh 'helm repo update'
+        sh '''
+          helm upgrade --install monitoring prometheus-community/kube-prometheus-stack \
+            --namespace monitoring --create-namespace \
+            -f k8s/monitoring/values.yaml --wait --timeout 10m
+        '''
+        sh 'kubectl get pods -n monitoring'
+      }
+    }
+
+    stage('Deploy podinfo') {
+      when { expression { params.ACTION == 'deploy-monitoring' } }
+      steps {
+        sh 'kubectl apply -f k8s/podinfo/podinfo.yaml'
+        sh 'kubectl rollout status deployment/podinfo -n podinfo --timeout=180s'
+      }
+    }
+
+    stage('Show podinfo URL') {
+      when { expression { params.ACTION == 'deploy-monitoring' } }
+      steps {
+        sh '''
+          for i in $(seq 1 30); do
+            HOST=$(kubectl get svc podinfo -n podinfo -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+            if [ -n "$HOST" ]; then echo "URL: http://$HOST"; exit 0; fi
+            sleep 10
+          done
+          echo "LoadBalancer hostname not ready yet"; exit 1
+        '''
+      }
+    }
+
+    stage('Remove monitoring') {
+      when { expression { params.ACTION == 'remove-monitoring' } }
+      steps {
+        sh 'kubectl delete -f k8s/podinfo/podinfo.yaml --wait=true --ignore-not-found'
+        sh 'helm uninstall monitoring -n monitoring || true'
+        sh 'kubectl delete pvc --all -n monitoring --wait=true --ignore-not-found'
+        sh 'kubectl delete namespace monitoring --wait=true --ignore-not-found'
       }
     }
   }

@@ -1,0 +1,54 @@
+# kube-prometheus-stack values for the 2-node lab cluster.
+# Grafana admin password is NOT set here; the chart generates one
+# (read it with kubectl, see docs).
+
+prometheus:
+  prometheusSpec:
+    retention: 2d
+    # Pick up ServiceMonitors and rules from any namespace
+    serviceMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    resources:
+      requests:
+        cpu: 200m
+        memory: 800Mi
+      limits:
+        memory: 1500Mi
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: gp2
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 5Gi
+
+alertmanager:
+  alertmanagerSpec:
+    resources:
+      requests:
+        cpu: 25m
+        memory: 64Mi
+
+grafana:
+  # Private: ClusterIP only (reach it with kubectl port-forward)
+  service:
+    type: ClusterIP
+  persistence:
+    enabled: true
+    storageClassName: gp2
+    size: 2Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+
+# Not reachable on EKS (managed control plane), would only create noisy alerts
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeProxy:
+  enabled: false
