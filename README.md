@@ -2,9 +2,9 @@
 
 Infrastructure as code for a small AWS delivery platform: remote Terraform state, a Jenkins server and a build agent, a SonarQube server, and two Jenkins pipelines. One pipeline (with a manual approval gate) creates and destroys an Amazon EKS cluster. The other builds and tests a Java app with Maven and blocks the build when it fails a SonarQube quality gate.
 
-This is a rebuild of an earlier group project (Jenkins + Terraform + EKS + Maven + SonarQube). I rebuilt it from scratch and replaced everything that had gone out of date. It is a **lab environment built to production practices**, not a production system.
+The original was a team project (Jenkins + Terraform + EKS + Maven + SonarQube) where my part was the Terraform and the Jenkins configuration and builds. This repository is my own rebuild: I rebuilt it from scratch, replaced everything that had gone out of date, and extended it with Kubernetes deployments, monitoring and alerting. It is a **lab environment built to production practices**, not a production system.
 
-**Status:** remote state, Jenkins and Terraform nodes, the EKS pipeline, the SonarQube server, and the Maven pipeline with a quality gate are working and tested end to end. The EKS cluster was built and destroyed through the pipeline. See [Roadmap](#roadmap).
+**Status:** remote state, Jenkins and Terraform nodes, the EKS pipeline, the SonarQube server, and the Maven pipeline with a quality gate are working and tested end to end. The EKS cluster was built and destroyed through the pipeline. A second pipeline deploys a monitoring stack (Prometheus, Grafana, Alertmanager), a demo app and two alert rules to the cluster and removes them again; both alerts were triggered on purpose and seen firing. See [Monitoring and alerts](#monitoring-and-alerts) and [Roadmap](#roadmap).
 
 ---
 
@@ -29,6 +29,7 @@ This is a rebuild of an earlier group project (Jenkins + Terraform + EKS + Maven
 2. After that, builds and Terraform runs happen only on the build node, triggered by Jenkins.
 3. Every change to the cluster goes through a pipeline, and `apply` and `destroy` need a human to approve.
 4. Every Java build is scanned by SonarQube, and a failed quality gate stops the pipeline before packaging.
+5. A second pipeline (`k8s/Jenkinsfile`, job `eks-deploy`) runs on the build node and deploys to the cluster with `kubectl` and `helm`: an nginx demo, or the monitoring stack plus a demo app (podinfo). The same pipeline removes them again, so a destroy leaves nothing behind.
 
 ## Repository layout
 
@@ -36,9 +37,10 @@ This is a rebuild of an earlier group project (Jenkins + Terraform + EKS + Maven
 .
 ├── 01-state/            S3 bucket for Terraform state (versioned, encrypted, private) + lock table
 ├── 02-nodes/            Jenkins server + build node, security group, IAM role, key pair
-├── 03-eks/              VPC and EKS cluster (community modules)
+├── 03-eks/              VPC and EKS cluster (community modules), EBS CSI driver, control-plane logs
 ├── 04-sonarqube/        SonarQube + PostgreSQL in Docker on one EC2 instance
 ├── app/                 Sample Java app, Maven build, tests, and its own Jenkinsfile
+├── k8s/                 Kubernetes manifests, monitoring Helm values, and the deploy pipeline (Jenkinsfile)
 ├── Jenkinsfile          Terraform pipeline: init, validate, plan, approve, apply/destroy
 ├── docs/screenshots/    Evidence of each stage
 └── .gitignore           Keeps state, plans, tfvars, keys and build output out of Git
@@ -53,6 +55,9 @@ This is a rebuild of an earlier group project (Jenkins + Terraform + EKS + Maven
 | EKS module | terraform-aws-modules/eks/aws ~> 21.0 |
 | VPC module | terraform-aws-modules/vpc/aws ~> 6.0 |
 | Kubernetes | 1.35 (EKS managed node group, Amazon Linux 2023) |
+| Worker nodes | 2 x t3.large |
+| Monitoring | kube-prometheus-stack (Helm), podinfo 6.17.0 as the demo app |
+| Storage | EBS CSI driver (EKS add-on, EKS Pod Identity), gp2 volumes |
 | Servers | Ubuntu 24.04, Java 21, Jenkins LTS from the 2026 package key |
 | Build tools | Maven 3.8, JDK 21, JUnit 5.10, JaCoCo 0.8.12 |
 | SonarQube | Community Build 26.11 (Docker), PostgreSQL 16 |
@@ -174,6 +179,37 @@ Pipeline stages: **Checkout, Build and test** (`mvn clean verify`, JUnit results
 
 The token is injected with `withCredentials`, so it never appears in the log or in Git.
 
+### 10. Deploy to the cluster and monitor it
+
+The `k8s/Jenkinsfile` pipeline runs on the build node, so install `kubectl` and `helm` there first (I did this by hand):
+
+```bash
+sudo snap install kubectl --classic
+sudo snap install helm --classic
+```
+
+If the cluster was created by the pipeline on the build node, that node's role is already the cluster admin. If you created the cluster from your workstation instead, give the build node's role access (replace `ACCOUNT_ID`):
+
+```bash
+aws eks create-access-entry --cluster-name eks-cicd-lab \
+  --principal-arn arn:aws:iam::ACCOUNT_ID:role/jenkins-lab-terraform-node
+aws eks associate-access-policy --cluster-name eks-cicd-lab \
+  --principal-arn arn:aws:iam::ACCOUNT_ID:role/jenkins-lab-terraform-node \
+  --policy-arn arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy \
+  --access-scope type=cluster
+```
+
+New Item, name `eks-deploy`, type Pipeline, *Pipeline script from SCM*, Git, this repository, credentials `github-pat`, branch `*/main`, script path `k8s/Jenkinsfile`.
+
+| `ACTION` | What it does |
+|---|---|
+| `deploy` | Applies the nginx demo and prints its LoadBalancer URL |
+| `remove` | Deletes the nginx demo (and its LoadBalancer) |
+| `deploy-monitoring` | Installs kube-prometheus-stack with Helm, then deploys podinfo, its ServiceMonitor and alert rules, and prints the podinfo URL |
+| `remove-monitoring` | Deletes podinfo, uninstalls the Helm release, and deletes the persistent volume claims and the namespace |
+
+Run `remove` and `remove-monitoring` before every `terraform destroy` (see [Tear down](#tear-down-in-this-order)).
+
 ## The quality gate in action
 
 The gate was proven in both directions:
@@ -183,20 +219,74 @@ The gate was proven in both directions:
 
 Note: my first two attempts to trigger a failure (a hard-coded password, then a null dereference) passed, because the default rule set did not flag them as gate-breaking. The coverage condition is the reliable one, so that is what the demo uses.
 
+## Monitoring and alerts
+
+`ACTION = deploy-monitoring` installs these on the cluster:
+
+- **kube-prometheus-stack** (Helm release `monitoring`): Prometheus (5 Gi gp2 volume, 2-day retention), Grafana (2 Gi volume, `ClusterIP` only, so it is never exposed to the internet) and Alertmanager. Values are in `k8s/monitoring/values.yaml`. The scrape targets for etcd, the scheduler, the controller manager and kube-proxy are switched off, because EKS manages the control plane and they are not reachable.
+- **podinfo** (2 replicas, `LoadBalancer` service) as the demo app, with a `ServiceMonitor` so Prometheus scrapes it every 15 seconds.
+- **Two alert rules** (`PrometheusRule` in `k8s/podinfo/podinfo.yaml`):
+
+| Alert | Condition | For | Severity |
+|---|---|---|---|
+| `PodinfoDown` | Fewer than 1 available replica in the `podinfo` deployment | 1 minute | critical |
+| `PodinfoHighErrorRate` | More than 5% of requests return 5xx | 2 minutes | warning |
+
+**Persistent storage** comes from the EBS CSI driver, installed as an EKS add-on in `03-eks` with an IAM role for EKS Pod Identity (no node-wide permissions). Without it Prometheus and Grafana volumes stay in `Pending`.
+
+**Control-plane logs** (`api`, `audit`, `authenticator`) go to CloudWatch with 7-day retention, set in `03-eks`.
+
+### Reaching Grafana, Prometheus and Alertmanager
+
+They are private. Open an SSH tunnel to the build node and port-forward from there:
+
+```bash
+# on your workstation
+ssh -i ~/.ssh/jenkins-lab -L 3000:localhost:3000 -L 9090:localhost:9090 -L 9093:localhost:9093 ubuntu@BUILD_NODE_IP
+
+# on the build node (one per terminal)
+kubectl -n monitoring port-forward svc/monitoring-grafana 3000:80
+kubectl -n monitoring port-forward svc/monitoring-kube-prometheus-prometheus 9090:9090
+kubectl -n monitoring port-forward svc/monitoring-kube-prometheus-alertmanager 9093:9093
+
+# Grafana admin password (generated by the chart, not stored in Git)
+kubectl -n monitoring get secret monitoring-grafana -o jsonpath='{.data.admin-password}' | base64 -d
+```
+
+Then open `http://localhost:3000` (Grafana), `:9090` (Prometheus, Alerts page) or `:9093` (Alertmanager).
+
+### What was tested
+
+- Prometheus showed the podinfo target as `up`, and the Grafana dashboards showed pod CPU, memory and restarts.
+- `PodinfoDown` was triggered on purpose, went to **Firing**, and went back to normal once podinfo was healthy again.
+- `PodinfoHighErrorRate` was triggered on purpose and went from **Pending** to **Firing**.
+- `remove-monitoring` and `remove` deleted everything Kubernetes had created, and a check afterwards found no load balancers or volumes left before `terraform destroy`.
+
 ## Tear down (in this order)
 
-1. **EKS:** run the Terraform pipeline with `ACTION = destroy`, `TF_DIR = 03-eks`, and approve.
-2. **SonarQube:** `cd 04-sonarqube && terraform destroy`.
-3. **Nodes:** `cd 02-nodes && terraform destroy`.
-4. **State:** `cd 01-state && terraform destroy` (the bucket uses `force_destroy` for lab use).
-5. Delete the IAM access key, the GitHub token, the SonarQube token, and the SSH key pair if you no longer need them.
-6. In the AWS console, check for leftovers: EKS clusters, NAT gateways, Elastic IPs, load balancers, EC2 instances and volumes.
+1. **Kubernetes first:** run the `eks-deploy` job with `ACTION = remove-monitoring`, then `ACTION = remove`. The load balancers and EBS volumes that Kubernetes creates are not in Terraform state, so if they are left behind they keep billing and can block the VPC from deleting.
+2. **EKS:** run the Terraform pipeline with `ACTION = destroy`, `TF_DIR = 03-eks`, and approve.
+3. **SonarQube:** `cd 04-sonarqube && terraform destroy`.
+4. **Nodes:** `cd 02-nodes && terraform destroy`.
+5. **State:** `cd 01-state && terraform destroy` (the bucket uses `force_destroy` for lab use).
+6. Delete the IAM access key, the GitHub tokens, the SonarQube token, and the SSH key pair if you no longer need them.
+7. Check for leftovers (every command should print nothing):
 
-The nodes and state go last because the other modules keep their state in the bucket.
+```bash
+aws ec2 describe-instances --query "Reservations[].Instances[?State.Name!='terminated'].InstanceId" --output text
+aws eks list-clusters --query clusters --output text
+aws ec2 describe-nat-gateways --filter Name=state,Values=available --query "NatGateways[].NatGatewayId" --output text
+aws elbv2 describe-load-balancers --query "LoadBalancers[].LoadBalancerArn" --output text
+aws ec2 describe-volumes --query "Volumes[].VolumeId" --output text
+aws ec2 describe-addresses --query "Addresses[].PublicIp" --output text
+aws s3 ls | grep tfstate
+```
+
+The nodes and state go last because the other modules keep their state in the bucket. Jenkins is configured by hand, so a rebuilt Jenkins starts empty and steps 3 and 4 of the setup have to be repeated.
 
 ## Cost
 
-While the EKS stack is up it costs roughly **$0.25 per hour** (EKS control plane, one NAT gateway, two `t3.medium` workers). The two Jenkins servers add about **$0.06 per hour** and the SonarQube server about **$0.04 per hour**. Create a monthly budget with email alerts, and destroy after every session. A budget only alerts; it does not stop spending.
+While the EKS stack is up it costs roughly **$0.40 to $0.50 per hour** (EKS control plane, one NAT gateway, two `t3.large` workers, plus the load balancers and EBS volumes while the monitoring stack and demo apps are running). The two Jenkins servers add about **$0.07 per hour** and stay on after the cluster is destroyed, so destroy them too. The SonarQube server adds about **$0.04 per hour**. These are estimates from list prices, not billed amounts. Create a monthly budget with email alerts, and destroy after every session. A budget only alerts; it does not stop spending.
 
 ## Design decisions
 
@@ -229,9 +319,13 @@ While the EKS stack is up it costs roughly **$0.25 per hour** (EKS control plane
 
 - The build node role has **AdministratorAccess**. That is fine for a lab; scope it down for real use.
 - The EKS API endpoint is public. A private endpoint (or a restricted CIDR list) is better in production.
-- The EKS add-ons are the defaults only (CoreDNS, kube-proxy, VPC CNI, Pod Identity agent). There is no monitoring or ingress yet.
-- `kubectl` is installed by hand on the build node.
+- The EKS add-ons are CoreDNS, kube-proxy, VPC CNI, the Pod Identity agent and the EBS CSI driver. There is no ingress controller; the demo apps use a `Service` of type `LoadBalancer`.
+- `kubectl` and `helm` are installed by hand on the build node, and Jenkins itself is configured by hand (credentials, agent, jobs).
 - Single environment, single region, one NAT gateway.
+- Alertmanager has no receiver (no email, Slack or paging), so alerts are visible only in the Prometheus and Alertmanager pages.
+- Grafana and Prometheus are reachable only through an SSH tunnel and `kubectl port-forward`. Prometheus keeps 2 days of data, and the volumes are deleted with the cluster.
+- When the cluster is created from a workstation instead of by the pipeline, the build node's access entry is created by hand (step 10) and is not in Terraform.
+- Rollback is manual: redeploy the previous manifest or Helm release. There is no GitOps controller yet.
 - The sample app is deliberately tiny (a few lines and three unit tests). It exists to exercise the pipeline, not to be a real application.
 - SonarQube runs over plain HTTP with its default rule set, and the gate's coverage limit is a lab value.
 - The SonarQube private IP is written into `app/Jenkinsfile`, so it must be updated if the server is recreated.
@@ -240,10 +334,16 @@ While the EKS stack is up it costs roughly **$0.25 per hour** (EKS control plane
 ## Roadmap
 
 - [x] Maven build and SonarQube analysis with a quality gate in the pipeline
-- [ ] Deploy a sample app to the cluster (nginx, then the Java app)
+- [x] Deploy a sample app to the cluster (nginx, then podinfo)
+- [x] Monitoring and alerting: Prometheus, Grafana, two alert rules, EBS CSI for persistent volumes
+- [x] Control-plane logs to CloudWatch
+- [ ] Alertmanager receiver (email or chat) so alerts are delivered
+- [ ] Deploy the Java app from `app/` to the cluster
+- [ ] GitOps deployment (Argo CD) with automatic rollback
+- [ ] Access entry for the build node in Terraform
 - [ ] Email notifications on failed builds
 - [ ] Scoped-down IAM role for the build node
-- [ ] Private EKS endpoint, monitoring and alerting
+- [ ] Private EKS endpoint and an ingress controller
 - [ ] Separate environments (dev and staging)
 
 ## Troubleshooting
@@ -262,6 +362,11 @@ While the EKS stack is up it costs roughly **$0.25 per hour** (EKS control plane
 | Red "swap 0 B" warning on nodes | Harmless for this lab. Ubuntu on EC2 has no swap by default. |
 | SonarQube UI error "Unknown url ... get_ai_code_assurance" | Harmless. The Community edition lacks that API. Assign the gate from the Quality Gates page instead. |
 | Terraform "permission denied" on Windows | Smart App Control blocked an unsigned launcher. Run the real `terraform.exe` or reinstall Terraform. |
+| `kubectl` says "Unauthorized" on the build node | The cluster was created from the workstation, so the node's role has no access entry. Create one (step 10). |
+| `kubectl` says "no such host" on the workstation | The kubeconfig points at an old cluster. Run `kubectl` on the build node, or run `aws eks update-kubeconfig` again. |
+| Prometheus or Grafana pod stuck in `Pending` | The EBS CSI driver is missing or has no IAM role. Check the `aws-ebs-csi-driver` add-on in `03-eks`. |
+| Grafana panel says "No data" | The query was typed but not run (press Shift+Enter). If it is still empty, check Prometheus, Status, Targets. |
+| Build node cloud-init fails with a mirror 503 | The Ubuntu mirror was down. Run `sudo apt-get update`, then run `/var/lib/cloud/instance/scripts/part-001` again. |
 
 ## Screenshots
 
@@ -302,3 +407,20 @@ Account numbers and public IP addresses are blacked out in these images.
 | Gate failed, Jenkins view | `docs/screenshots/18-gate-failed-jenkins.png` |
 | Gate failed, SonarQube view | `docs/screenshots/19-gate-failed-sonarqube.png` |
 | Fixed, build green again | `docs/screenshots/20-gate-fixed-green.png` |
+
+### Kubernetes deploy and monitoring
+
+| Stage | Image |
+|---|---|
+| Jenkins nodes: build node connected | `docs/screenshots/24-jenkins-nodes.png` |
+| Jenkins credentials (names only, no secrets) | `docs/screenshots/25-jenkins-credentials.png` |
+| nginx deploy pipeline | `docs/screenshots/21-eks-deploy-pipeline.png` |
+| nginx live behind a LoadBalancer | `docs/screenshots/22-nginx-live.png` |
+| nginx removed through the pipeline | `docs/screenshots/23-eks-deploy-remove.png` |
+| `eks-deploy` stage view (deploy and remove runs) | `docs/screenshots/26-eks-deploy-stage-view.png` |
+| podinfo live behind a LoadBalancer | `docs/screenshots/27-podinfo-live.png` |
+| Grafana, `up` query for the podinfo target | `docs/screenshots/28-grafana-up-query.png` |
+| Grafana, namespace dashboard | `docs/screenshots/29-grafana-namespace-dashboard.png` |
+| `PodinfoDown` firing | `docs/screenshots/30-alert-podinfodown-firing.png` |
+| `PodinfoDown` back to normal | `docs/screenshots/31-alert-podinfodown-recovered.png` |
+| `PodinfoHighErrorRate` pending, then firing | `docs/screenshots/32-alert-higherrorrate-pending.png`, `docs/screenshots/33-alert-higherrorrate-firing.png` |
