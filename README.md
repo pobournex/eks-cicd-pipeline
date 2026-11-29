@@ -2,6 +2,8 @@
 
 Infrastructure as code for a small AWS delivery platform: remote Terraform state, a Jenkins server and a build agent, a SonarQube server, and two Jenkins pipelines. One pipeline (with a manual approval gate) creates and destroys an Amazon EKS cluster. The other builds and tests a Java app with Maven and blocks the build when it fails a SonarQube quality gate.
 
+**Status:** working end to end. See the Roadmap for planned improvements.
+
 The original was a team project (Jenkins + Terraform + EKS + Maven + SonarQube) where my part was the Terraform and the Jenkins configuration and builds. This repository is my own rebuild: I rebuilt it from scratch, replaced everything that had gone out of date, and extended it with Kubernetes deployments, monitoring and alerting. It is a **lab environment built to production practices**, not a production system.
 
 **Status:** remote state, Jenkins and Terraform nodes, the EKS pipeline, the SonarQube server, and the Maven pipeline with a quality gate are working and tested end to end. The EKS cluster was built and destroyed through the pipeline. A second pipeline deploys a monitoring stack (Prometheus, Grafana, Alertmanager), a demo app and two alert rules to the cluster and removes them again; both alerts were triggered on purpose and seen firing. See [Monitoring and alerts](#monitoring-and-alerts) and [Roadmap](#roadmap).
@@ -339,6 +341,7 @@ While the EKS stack is up it costs roughly **$0.40 to $0.50 per hour** (EKS cont
 - Maven build and SonarQube analysis with a quality gate in the pipeline
 - Deploy sample apps to the cluster (nginx, then podinfo)
 - Monitoring and alerting: Prometheus, Grafana, two alert rules, EBS CSI for persistent volumes
+- Control-plane logs to CloudWatch
 
 ### Next
 
@@ -354,7 +357,6 @@ While the EKS stack is up it costs roughly **$0.40 to $0.50 per hour** (EKS cont
 
 **Operations**
 - Alertmanager receiver (email or chat) so alerts are delivered
-- Control-plane logs to CloudWatch
 - Email notifications on failed builds
 
 ## Troubleshooting
