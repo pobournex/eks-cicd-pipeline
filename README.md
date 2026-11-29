@@ -294,6 +294,7 @@ While the EKS stack is up it costs roughly **$0.40 to $0.50 per hour** (EKS cont
 - **Separate Jenkins server and build node.** Jenkins orchestrates; the node does the builds and infrastructure changes.
 - **IAM instance role** on the build node, so no AWS keys are stored on servers or in Jenkins.
 - **Manual approval gate** before any `apply` or `destroy`.
+- **Ephemeral by design.** The whole stack builds and destroys from Jenkins behind the approval gate. A documented teardown order (Kubernetes first, then EKS, nodes, state) avoids orphaned load balancers and volumes that keep billing, and the Cost section gives hourly estimates so the lab stays cheap.
 - **Saved plan.** `apply` runs exactly the plan that was reviewed.
 - **No builds on the Jenkins controller** (built-in node set to 0 executors).
 - **Quality gate as a hard stop.** The scan waits for the gate result, and a failed gate fails the build before packaging.
