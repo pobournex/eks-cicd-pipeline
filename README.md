@@ -334,18 +334,28 @@ While the EKS stack is up it costs roughly **$0.40 to $0.50 per hour** (EKS cont
 
 ## Roadmap
 
-- [x] Maven build and SonarQube analysis with a quality gate in the pipeline
-- [x] Deploy a sample app to the cluster (nginx, then podinfo)
-- [x] Monitoring and alerting: Prometheus, Grafana, two alert rules, EBS CSI for persistent volumes
-- [x] Control-plane logs to CloudWatch
-- [ ] Alertmanager receiver (email or chat) so alerts are delivered
-- [ ] Deploy the Java app from `app/` to the cluster
-- [ ] GitOps deployment (Argo CD) with automatic rollback
-- [ ] Access entry for the build node in Terraform
-- [ ] Email notifications on failed builds
-- [ ] Scoped-down IAM role for the build node
-- [ ] Private EKS endpoint and an ingress controller
-- [ ] Separate environments (dev and staging)
+### Done
+
+- Maven build and SonarQube analysis with a quality gate in the pipeline
+- Deploy sample apps to the cluster (nginx, then podinfo)
+- Monitoring and alerting: Prometheus, Grafana, two alert rules, EBS CSI for persistent volumes
+
+### Next
+
+**Delivery**
+- Deploy the Java app from `app/` to the cluster
+- GitOps deployment (Argo CD) with automatic rollback
+- Separate environments (dev and staging)
+
+**Security**
+- Scoped-down IAM role for the build node
+- Access entry for the build node in Terraform
+- Private EKS endpoint and an ingress controller
+
+**Operations**
+- Alertmanager receiver (email or chat) so alerts are delivered
+- Control-plane logs to CloudWatch
+- Email notifications on failed builds
 
 ## Troubleshooting
 
