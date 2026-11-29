@@ -424,3 +424,7 @@ Account numbers and public IP addresses are blacked out in these images.
 | `PodinfoDown` firing | `docs/screenshots/30-alert-podinfodown-firing.png` |
 | `PodinfoDown` back to normal | `docs/screenshots/31-alert-podinfodown-recovered.png` |
 | `PodinfoHighErrorRate` pending, then firing | `docs/screenshots/32-alert-higherrorrate-pending.png`, `docs/screenshots/33-alert-higherrorrate-firing.png` |
+
+## Note on demo commits
+
+The `Demo:` commits deliberately add a hardcoded password and a null dereference to show the SonarQube quality gate failing the build. Both were removed in a later commit.
