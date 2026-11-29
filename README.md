@@ -35,7 +35,7 @@ The original was a team project (Jenkins + Terraform + EKS + Maven + SonarQube) 
 
 ```
 .
-├── 01-state/            S3 bucket for Terraform state (versioned, encrypted, private) + lock table
+├── 01-state/            S3 bucket for Terraform state (versioned, encrypted, private); locking uses S3 native lockfiles
 ├── 02-nodes/            Jenkins server + build node, security group, IAM role, key pair
 ├── 03-eks/              VPC and EKS cluster (community modules), EBS CSI driver, control-plane logs
 ├── 04-sonarqube/        SonarQube + PostgreSQL in Docker on one EC2 instance
